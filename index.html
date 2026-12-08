@@ -296,6 +296,10 @@
         stagedSource: '',
         stagedQuestions: [],
         parseWarnings: [],
+        stagedBatch: [], // [{ id, fileName, title, source, questions, warnings }]
+        activeBatchIdx: 0,
+        batchImportMode: 'separate', // 'separate' | 'merge'
+        mergedDeckTitle: 'Bộ đề tổng ôn nhiều file',
         editingQuestionIdx: null,
 
         // Active session state
@@ -1307,14 +1311,28 @@
           </section>
 
           <!-- Search & Filter Bar -->
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-5">
             <h2 class="text-lg font-bold text-slate-900 flex items-center gap-2">
               <i data-lucide="layers" class="w-5 h-5 text-indigo-600"></i>
               Thư viện bộ đề của bạn
             </h2>
-            <div class="relative w-full sm:w-72">
-              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-              <input id="deckSearchInput" type="text" value="${escapeHtml(state.searchQuery)}" placeholder="Tìm bộ đề..." class="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            <div class="flex flex-wrap items-center gap-2">
+              ${state.decks.length >= 2 ? `
+                <button type="button" id="multiDeckMixBtn" class="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1.5 transition-colors">
+                  <i data-lucide="shuffle" class="w-3.5 h-3.5"></i> Tổng ôn nhiều đề
+                </button>
+              ` : ''}
+              <button type="button" id="exportJsonBtn" title="Sao lưu toàn bộ bộ đề ra file JSON" class="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 text-slate-600 hover:text-indigo-600 text-xs font-semibold flex items-center gap-1.5 transition-colors">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i> Sao lưu
+              </button>
+              <button type="button" id="importJsonBtn" title="Nhập bộ đề từ file sao lưu JSON" class="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 text-slate-600 hover:text-indigo-600 text-xs font-semibold flex items-center gap-1.5 transition-colors">
+                <i data-lucide="upload" class="w-3.5 h-3.5"></i> Khôi phục
+              </button>
+              <input type="file" id="importJsonInput" accept=".json" class="hidden" />
+              <div class="relative w-full sm:w-56">
+                <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                <input id="deckSearchInput" type="text" value="${escapeHtml(state.searchQuery)}" placeholder="Tìm bộ đề..." class="w-full pl-10 pr-4 py-2 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+              </div>
             </div>
           </div>
 
@@ -1410,6 +1428,19 @@
         // Attach listeners
         document.getElementById('heroUploadBtn').addEventListener('click', () => setView('upload'));
         document.getElementById('heroSampleDocxBtn').addEventListener('click', downloadSampleDocx);
+
+        const mixBtn = document.getElementById('multiDeckMixBtn');
+        if (mixBtn) {
+          mixBtn.addEventListener('click', openMultiDeckMixModal);
+        }
+        document.getElementById('exportJsonBtn').addEventListener('click', exportLibraryJson);
+        const importJsonInput = document.getElementById('importJsonInput');
+        document.getElementById('importJsonBtn').addEventListener('click', () => importJsonInput.click());
+        importJsonInput.addEventListener('change', (e) => {
+          const f = e.target.files[0];
+          if (f) importLibraryJson(f);
+          importJsonInput.value = '';
+        });
         document.getElementById('deckSearchInput').addEventListener('input', (e) => {
           state.searchQuery = e.target.value;
           renderLibraryView(root);
@@ -1494,18 +1525,147 @@
       }
 
       // ------------------------------------------------------------
-      // VIEW 2: UPLOAD WORD (.DOCX) & SMART PARSER
+      // MULTI-DECK MIX & BACKUP/RESTORE HELPERS
+      // ------------------------------------------------------------
+      function openMultiDeckMixModal() {
+        openModal(`
+          <div class="p-6">
+            <div class="flex items-start justify-between gap-3 mb-4">
+              <div>
+                <h3 class="text-lg font-bold text-slate-900">Tổng ôn nhiều bộ đề cùng lúc</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Chọn các bộ đề bạn muốn gộp câu hỏi để luyện tập hoặc thi thử tổng hợp.</p>
+              </div>
+              <button type="button" id="closeMixModal" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
+                <i data-lucide="x" class="w-5 h-5"></i>
+              </button>
+            </div>
+            <div class="space-y-2 max-h-[50vh] overflow-y-auto pr-1 mb-5">
+              ${state.decks.map(d => `
+                <label class="flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-indigo-300 cursor-pointer bg-slate-50/50">
+                  <input type="checkbox" name="mixDeckCheck" value="${d.id}" checked class="w-4 h-4 accent-indigo-600 rounded" />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-sm font-bold text-slate-900 truncate">${escapeHtml(d.title)}</div>
+                    <div class="text-xs text-slate-500">${d.questions.length} câu hỏi</div>
+                  </div>
+                </label>
+              `).join('')}
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <button type="button" id="toggleAllMixBtn" class="text-xs font-semibold text-indigo-600 hover:underline">Bỏ chọn / Chọn tất cả</button>
+              <div class="flex items-center gap-2">
+                <button type="button" id="cancelMixBtn" class="px-4 py-2 rounded-xl text-sm font-semibold text-slate-600 hover:bg-slate-100">Hủy</button>
+                <button type="button" id="startMixBtn" class="px-5 py-2 rounded-xl text-sm font-bold bg-indigo-600 hover:bg-indigo-700 text-white">Tiếp tục</button>
+              </div>
+            </div>
+          </div>
+        `);
+
+        document.getElementById('closeMixModal').addEventListener('click', closeModal);
+        document.getElementById('cancelMixBtn').addEventListener('click', closeModal);
+        document.getElementById('toggleAllMixBtn').addEventListener('click', () => {
+          const boxes = Array.from(document.querySelectorAll('input[name="mixDeckCheck"]'));
+          const allChecked = boxes.every(b => b.checked);
+          boxes.forEach(b => { b.checked = !allChecked; });
+        });
+        document.getElementById('startMixBtn').addEventListener('click', () => {
+          const ids = Array.from(document.querySelectorAll('input[name="mixDeckCheck"]:checked')).map(b => b.value);
+          if (!ids.length) {
+            showToast('Hãy chọn ít nhất 1 bộ đề.', 'warning');
+            return;
+          }
+          const selectedDecks = state.decks.filter(d => ids.includes(d.id));
+          const mergedQs = selectedDecks.flatMap(d => d.questions);
+          closeModal();
+          openLaunchModal('mixed-session', mergedQs, `Tổng ôn ${selectedDecks.length} bộ đề (${mergedQs.length} câu)`);
+        });
+      }
+
+      function exportLibraryJson() {
+        const payload = {
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          decks: state.decks,
+          mistakes: state.mistakes,
+          history: state.history
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `QuizWord_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Đã sao lưu ${state.decks.length} bộ đề ra file JSON!`, 'success');
+      }
+
+      async function importLibraryJson(file) {
+        try {
+          const text = await file.text();
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.decks)) {
+            showToast('File JSON không đúng định dạng sao lưu của QuizWord.', 'error');
+            return;
+          }
+          const existingIds = new Set(state.decks.map(d => d.id));
+          let added = 0;
+          for (const deck of data.decks) {
+            if (deck && Array.isArray(deck.questions) && deck.questions.length) {
+              const safeDeck = existingIds.has(deck.id) ? { ...deck, id: uid('deck') } : deck;
+              state.decks.unshift(safeDeck);
+              added++;
+            }
+          }
+          if (Array.isArray(data.mistakes)) {
+            const existM = new Set(state.mistakes.map(m => m.question && m.question.id));
+            for (const m of data.mistakes) {
+              if (m && m.question && !existM.has(m.question.id)) state.mistakes.push(m);
+            }
+          }
+          saveState();
+          showToast(`Đã khôi phục ${added} bộ đề từ file sao lưu!`, 'success');
+          render();
+        } catch (err) {
+          showToast('Không thể đọc file sao lưu JSON.', 'error');
+        }
+      }
+
+      function syncActiveBatchItem() {
+        if (!state.stagedBatch.length) {
+          state.stagedQuestions = [];
+          state.stagedDeckTitle = '';
+          state.stagedSource = '';
+          state.parseWarnings = [];
+          state.activeBatchIdx = 0;
+          return;
+        }
+        if (state.activeBatchIdx >= state.stagedBatch.length) {
+          state.activeBatchIdx = state.stagedBatch.length - 1;
+        }
+        const cur = state.stagedBatch[state.activeBatchIdx];
+        state.stagedQuestions = cur.questions;
+        state.stagedDeckTitle = cur.title;
+        state.stagedSource = cur.source;
+        state.parseWarnings = cur.warnings;
+      }
+
+      // ------------------------------------------------------------
+      // VIEW 2: UPLOAD WORD (.DOCX) & SMART PARSER (MULTI-FILE)
       // ------------------------------------------------------------
       function renderUploadView(root) {
-        const hasStaged = state.stagedQuestions.length > 0;
+        syncActiveBatchItem();
+        const batchCount = state.stagedBatch.length;
+        const totalBatchQuestions = state.stagedBatch.reduce((acc, b) => acc + b.questions.length, 0);
+        const hasStaged = state.stagedQuestions.length > 0 || batchCount > 0;
         const missingAnsCount = state.stagedQuestions.filter(q => q.correctIndex < 0 || q.correctIndex >= q.options.length).length;
 
         root.innerHTML = `
           <div class="max-w-4xl mx-auto">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
               <div>
-                <h1 class="text-2xl font-extrabold text-slate-900">Tạo đề từ file Word (.docx)</h1>
-                <p class="text-sm text-slate-500 mt-0.5">Tự động tách câu hỏi, đáp án A/B/C/D và nhận diện đáp án đúng.</p>
+                <h1 class="text-2xl font-extrabold text-slate-900">Tạo đề từ 1 hoặc nhiều file Word (.docx)</h1>
+                <p class="text-sm text-slate-500 mt-0.5">Kéo thả cùng lúc nhiều file Word (ví dụ 10 chương học), lưu thành từng bộ đề riêng hoặc gộp tổng ôn.</p>
               </div>
               <button type="button" id="downloadSampleBtn" class="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 hover:text-indigo-600 text-slate-700 text-xs sm:text-sm font-semibold shadow-xs flex items-center gap-2 self-start sm:self-auto transition-all">
                 <i data-lucide="file-down" class="w-4 h-4"></i>
@@ -1517,7 +1677,7 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden mb-6">
               <div class="flex border-b border-slate-200 bg-slate-50/70">
                 <button type="button" id="tabFileBtn" class="flex-1 py-3 px-4 text-sm font-bold flex items-center justify-center gap-2 transition-colors ${state.uploadTab === 'file' ? 'bg-white text-indigo-600 border-b-2 border-indigo-600' : 'text-slate-500 hover:text-slate-800'}">
-                  <i data-lucide="file-up" class="w-4 h-4"></i> Tải file Word (.docx / .txt)
+                  <i data-lucide="files" class="w-4 h-4"></i> Tải nhiều file Word (.docx / .txt)
                 </button>
                 <button type="button" id="tabPasteBtn" class="flex-1 py-3 px-4 text-sm font-bold flex items-center justify-center gap-2 transition-colors ${state.uploadTab === 'paste' ? 'bg-white text-indigo-600 border-b-2 border-indigo-600' : 'text-slate-500 hover:text-slate-800'}">
                   <i data-lucide="clipboard-paste" class="w-4 h-4"></i> Dán nội dung trực tiếp
@@ -1527,12 +1687,12 @@
               <div class="p-5 sm:p-6">
                 ${state.uploadTab === 'file' ? `
                   <div id="dropZone" class="border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/30 transition-all">
-                    <input type="file" id="wordFileInput" accept=".docx,.txt" class="hidden" />
+                    <input type="file" id="wordFileInput" accept=".docx,.txt" multiple class="hidden" />
                     <div class="w-14 h-14 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-3">
-                      <i data-lucide="file-text" class="w-7 h-7"></i>
+                      <i data-lucide="upload-cloud" class="w-7 h-7"></i>
                     </div>
-                    <p class="text-base font-bold text-slate-900">Kéo thả file Word (.docx) vào đây hoặc bấm để chọn</p>
-                    <p class="text-xs text-slate-500 mt-1.5">Hỗ trợ file <code class="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">.docx</code> và <code class="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">.txt</code> — xử lý hoàn toàn trên trình duyệt của bạn.</p>
+                    <p class="text-base font-bold text-slate-900">Kéo thả 1 hoặc nhiều file Word (.docx) vào đây — hoặc bấm chọn hàng loạt</p>
+                    <p class="text-xs text-slate-500 mt-1.5">Có thể chọn cùng lúc 10+ file <code class="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">.docx</code> / <code class="bg-slate-100 px-1.5 py-0.5 rounded font-semibold">.txt</code> — tự động tách toàn bộ ngay trên trình duyệt.</p>
                   </div>
 
                   <!-- Format Guide -->
@@ -1542,12 +1702,12 @@
                       <p class="text-slate-500">Tự nhận biết đáp án đúng nếu trong Word được <strong>in đậm</strong>, <u>gạch chân</u> hoặc <span class="text-rose-600 font-semibold">tô màu đỏ</span>.</p>
                     </div>
                     <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
-                      <div class="font-bold text-slate-800 mb-1 flex items-center gap-1.5"><i data-lucide="asterisk" class="w-3.5 h-3.5 text-indigo-600"></i> Dấu sao hoặc dòng Đáp án</div>
-                      <p class="text-slate-500">Hỗ trợ đánh dấu <code class="bg-white px-1 rounded border">*A.</code>, dòng <code class="bg-white px-1 rounded border">Đáp án: B</code> hoặc bảng đáp án cuối trang.</p>
+                      <div class="font-bold text-slate-800 mb-1 flex items-center gap-1.5"><i data-lucide="layers" class="w-3.5 h-3.5 text-indigo-600"></i> Lưu riêng hoặc Gộp đề</div>
+                      <p class="text-slate-500">Tải 10 file lên có thể lưu thành <strong>10 bộ đề riêng</strong> hoặc <strong>gộp thành 1 đề tổng ôn</strong>.</p>
                     </div>
                     <div class="bg-slate-50 rounded-xl p-3 border border-slate-200/70">
                       <div class="font-bold text-slate-800 mb-1 flex items-center gap-1.5"><i data-lucide="message-square-text" class="w-3.5 h-3.5 text-emerald-600"></i> Kèm lời giải thích</div>
-                      <p class="text-slate-500">Thêm dòng <code class="bg-white px-1 rounded border">Giải thích: ...</code> sau mỗi câu để hiển thị khi luyện tập.</p>
+                      <p class="text-slate-500">Hỗ trợ <code class="bg-white px-1 rounded border">*A.</code>, <code class="bg-white px-1 rounded border">Đáp án: B</code>, bảng đáp án cuối trang và <code class="bg-white px-1 rounded border">Giải thích: ...</code></p>
                     </div>
                   </div>
                 ` : `
@@ -1564,7 +1724,81 @@
               </div>
             </div>
 
-            <!-- Parse Warnings -->
+            <!-- Batch Files Manager & Save Controls -->
+            ${batchCount > 0 ? `
+              <div class="bg-white rounded-2xl border border-indigo-200 shadow-xs p-5 mb-5 animate-fade-up">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                  <div>
+                    <div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Danh sách file đã tải lên (${batchCount} file • ${totalBatchQuestions} câu)</div>
+                    <p class="text-xs text-slate-500 mt-0.5">Bấm vào từng file bên dưới để xem trước hoặc chỉnh sửa câu hỏi trước khi lưu.</p>
+                  </div>
+                  <button type="button" id="clearStagedBtn" class="text-xs font-semibold text-slate-400 hover:text-rose-600 self-start sm:self-auto">Xóa toàn bộ hàng đợi</button>
+                </div>
+
+                <!-- File Chips -->
+                <div class="flex flex-wrap gap-2 mb-5">
+                  ${state.stagedBatch.map((b, bi) => {
+                    const isActive = bi === state.activeBatchIdx;
+                    const miss = b.questions.filter(q => q.correctIndex < 0 || q.correctIndex >= q.options.length).length;
+                    return `
+                      <div class="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-xl border text-xs font-semibold transition-all ${isActive ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'}">
+                        <button type="button" data-select-batch="${bi}" class="flex items-center gap-1.5 focus:outline-none">
+                          <i data-lucide="file-text" class="w-3.5 h-3.5"></i>
+                          <span class="max-w-[160px] truncate">${escapeHtml(b.title)}</span>
+                          <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold ${isActive ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'}">${b.questions.length} câu</span>
+                          ${miss > 0 ? `<span title="${miss} câu chưa có đáp án đúng" class="w-2 h-2 rounded-full bg-amber-400"></span>` : ''}
+                        </button>
+                        <button type="button" data-remove-batch="${bi}" title="Bỏ file này" class="p-1 rounded-lg ${isActive ? 'hover:bg-white/20 text-indigo-100' : 'hover:bg-rose-100 text-slate-400 hover:text-rose-600'}">
+                          <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                        </button>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+
+                <!-- Multi-file Import Mode Selector (shown when >= 2 files) -->
+                ${batchCount > 1 ? `
+                  <div class="bg-slate-50 rounded-xl p-4 border border-slate-200/80 mb-5">
+                    <div class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2.5">Cách lưu ${batchCount} file vào thư viện</div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <label class="cursor-pointer rounded-xl border-2 p-3 flex items-start gap-2.5 transition-all ${state.batchImportMode === 'separate' ? 'border-indigo-600 bg-indigo-50/60' : 'border-slate-200 bg-white hover:border-slate-300'}">
+                        <input type="radio" name="batchMode" value="separate" ${state.batchImportMode === 'separate' ? 'checked' : ''} class="mt-0.5 accent-indigo-600" />
+                        <div>
+                          <div class="text-sm font-bold text-slate-900">Tạo ${batchCount} bộ đề riêng biệt</div>
+                          <div class="text-xs text-slate-500 mt-0.5">Mỗi file Word thành 1 bộ đề theo đúng tên file để ôn theo từng chương.</div>
+                        </div>
+                      </label>
+                      <label class="cursor-pointer rounded-xl border-2 p-3 flex items-start gap-2.5 transition-all ${state.batchImportMode === 'merge' ? 'border-indigo-600 bg-indigo-50/60' : 'border-slate-200 bg-white hover:border-slate-300'}">
+                        <input type="radio" name="batchMode" value="merge" ${state.batchImportMode === 'merge' ? 'checked' : ''} class="mt-0.5 accent-indigo-600" />
+                        <div>
+                          <div class="text-sm font-bold text-slate-900">Gộp thành 1 bộ đề tổng ôn (${totalBatchQuestions} câu)</div>
+                          <div class="text-xs text-slate-500 mt-0.5">Gộp toàn bộ câu hỏi từ ${batchCount} file để trộn đề thi thử tổng hợp.</div>
+                        </div>
+                      </label>
+                    </div>
+                    ${state.batchImportMode === 'merge' ? `
+                      <div class="mt-3">
+                        <label class="text-xs font-bold text-slate-600 block mb-1">Tên bộ đề gộp</label>
+                        <input id="mergedTitleInput" type="text" value="${escapeHtml(state.mergedDeckTitle)}" placeholder="Ví dụ: Tổng ôn 10 chương cuối kỳ" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+                      </div>
+                    ` : ''}
+                  </div>
+                ` : ''}
+
+                <!-- Action Buttons -->
+                <div class="flex flex-wrap items-center justify-end gap-2.5">
+                  <button type="button" id="saveOnlyBtn" class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold">
+                    ${batchCount > 1 && state.batchImportMode === 'separate' ? `Lưu cả ${batchCount} bộ đề` : 'Lưu vào thư viện'}
+                  </button>
+                  <button type="button" id="saveAndPracticeBtn" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm flex items-center gap-2">
+                    <i data-lucide="play" class="w-4 h-4"></i>
+                    ${batchCount > 1 && state.batchImportMode === 'merge' ? `Lưu & Tổng ôn (${totalBatchQuestions} câu)` : 'Lưu & Luyện ngay'}
+                  </button>
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- Parse Warnings for Active File -->
             ${state.parseWarnings.length > 0 ? `
               <div class="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-3">
                 <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-600 shrink-0 mt-0.5"></i>
@@ -1574,21 +1808,13 @@
               </div>
             ` : ''}
 
-            <!-- Staged Questions Preview & Editor -->
-            ${hasStaged ? `
+            <!-- Active File Questions Preview & Editor -->
+            ${hasStaged && state.stagedQuestions.length > 0 ? `
               <div class="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 sm:p-6 animate-fade-up">
-                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
+                <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200">
                   <div class="flex-1">
-                    <label class="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1.5">Tên bộ đề</label>
+                    <label class="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1.5">Tên bộ đề đang xem</label>
                     <input id="stagedTitleInput" type="text" value="${escapeHtml(state.stagedDeckTitle)}" placeholder="Nhập tên bộ đề..." class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500" />
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" id="saveOnlyBtn" class="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold">
-                      Lưu vào thư viện
-                    </button>
-                    <button type="button" id="saveAndPracticeBtn" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm flex items-center gap-2">
-                      <i data-lucide="play" class="w-4 h-4"></i> Lưu & Luyện ngay
-                    </button>
                   </div>
                 </div>
 
@@ -1605,7 +1831,6 @@
                     <button type="button" id="addManualQBtn" class="text-indigo-600 hover:text-indigo-800 font-semibold flex items-center gap-1">
                       <i data-lucide="plus-circle" class="w-4 h-4"></i> Thêm câu hỏi
                     </button>
-                    <button type="button" id="clearStagedBtn" class="text-slate-400 hover:text-rose-600 font-semibold ml-2">Xóa danh sách</button>
                   </div>
                 </div>
 
@@ -1671,12 +1896,12 @@
           dropZone.addEventListener('drop', (e) => {
             e.preventDefault();
             dropZone.classList.remove('drop-zone-active');
-            const file = e.dataTransfer.files[0];
-            if (file) handleUploadedFile(file);
+            const files = Array.from(e.dataTransfer.files || []);
+            if (files.length) handleUploadedFiles(files);
           });
           fileInput.addEventListener('change', (e) => {
-            const file = e.target.files[0];
-            if (file) handleUploadedFile(file);
+            const files = Array.from(e.target.files || []);
+            if (files.length) handleUploadedFiles(files);
             fileInput.value = '';
           });
         } else {
@@ -1713,10 +1938,15 @@ D. Thận
             }
             const paras = raw.split(/\r?\n/).map(line => ({ text: line.trim(), segments: [] })).filter(p => p.text);
             const result = parseQuestionsFromParagraphs(paras);
-            state.stagedQuestions = result.questions;
-            state.parseWarnings = result.warnings;
-            state.stagedDeckTitle = state.stagedDeckTitle || 'Bộ đề mới dán';
-            state.stagedSource = 'Văn bản dán';
+            state.stagedBatch.push({
+              id: uid('batch'),
+              fileName: 'Văn bản dán',
+              title: `Bộ đề mới dán #${state.stagedBatch.length + 1}`,
+              source: 'Văn bản dán',
+              questions: result.questions,
+              warnings: result.warnings
+            });
+            state.activeBatchIdx = state.stagedBatch.length - 1;
             if (result.questions.length > 0) {
               showToast(`Đã nhận diện thành công ${result.questions.length} câu hỏi!`, 'success');
             }
@@ -1724,15 +1954,119 @@ D. Thận
           });
         }
 
-        if (hasStaged) {
+        if (batchCount > 0) {
+          document.getElementById('clearStagedBtn').addEventListener('click', () => {
+            state.stagedBatch = [];
+            state.activeBatchIdx = 0;
+            syncActiveBatchItem();
+            render();
+          });
+
+          root.querySelectorAll('[data-select-batch]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              state.activeBatchIdx = Number(btn.dataset.selectBatch);
+              render();
+            });
+          });
+
+          root.querySelectorAll('[data-remove-batch]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const bi = Number(btn.dataset.removeBatch);
+              state.stagedBatch.splice(bi, 1);
+              if (state.activeBatchIdx >= state.stagedBatch.length) {
+                state.activeBatchIdx = Math.max(0, state.stagedBatch.length - 1);
+              }
+              render();
+            });
+          });
+
+          root.querySelectorAll('input[name="batchMode"]').forEach(inp => {
+            inp.addEventListener('change', (e) => {
+              state.batchImportMode = e.target.value;
+              render();
+            });
+          });
+
+          const mergedTitleInp = document.getElementById('mergedTitleInput');
+          if (mergedTitleInp) {
+            mergedTitleInp.addEventListener('input', (e) => {
+              state.mergedDeckTitle = e.target.value;
+            });
+          }
+
+          const commitStagedDecks = (launchImmediately) => {
+            const validBatches = state.stagedBatch.filter(b => b.questions.length > 0);
+            if (!validBatches.length) {
+              showToast('Chưa có câu hỏi hợp lệ nào để lưu.', 'warning');
+              return;
+            }
+            const cleanQs = (qs) => qs.map(q => ({
+              ...q,
+              correctIndex: (q.correctIndex >= 0 && q.correctIndex < q.options.length) ? q.correctIndex : 0
+            }));
+
+            let launchDeckId = null;
+
+            if (validBatches.length > 1 && state.batchImportMode === 'merge') {
+              const title = (state.mergedDeckTitle || '').trim() || `Tổng ôn ${validBatches.length} file Word`;
+              const merged = validBatches.flatMap(b => cleanQs(b.questions));
+              const newDeck = {
+                id: uid('deck'),
+                title,
+                source: `Gộp ${validBatches.length} file Word`,
+                createdAt: Date.now(),
+                masteredIds: [],
+                questions: merged
+              };
+              state.decks.unshift(newDeck);
+              launchDeckId = newDeck.id;
+              showToast(`Đã gộp ${validBatches.length} file thành "${title}" (${merged.length} câu)!`, 'success');
+            } else {
+              const created = [];
+              for (let i = validBatches.length - 1; i >= 0; i--) {
+                const b = validBatches[i];
+                const newDeck = {
+                  id: uid('deck'),
+                  title: (b.title || '').trim() || `Bộ đề Word #${i + 1}`,
+                  source: b.source || 'File Word',
+                  createdAt: Date.now() + i,
+                  masteredIds: [],
+                  questions: cleanQs(b.questions)
+                };
+                state.decks.unshift(newDeck);
+                created.push(newDeck);
+              }
+              launchDeckId = created[created.length - 1].id;
+              const totalQ = validBatches.reduce((a, b) => a + b.questions.length, 0);
+              showToast(
+                validBatches.length > 1
+                  ? `Đã lưu thành công ${validBatches.length} bộ đề riêng (${totalQ} câu)!`
+                  : `Đã lưu bộ đề "${validBatches[0].title}" (${totalQ} câu)!`,
+                'success'
+              );
+            }
+
+            saveState();
+            state.stagedBatch = [];
+            state.activeBatchIdx = 0;
+            state.pasteText = '';
+            syncActiveBatchItem();
+            setView('library');
+            if (launchImmediately && launchDeckId) {
+              openLaunchModal(launchDeckId);
+            }
+          };
+
+          document.getElementById('saveOnlyBtn').addEventListener('click', () => commitStagedDecks(false));
+          document.getElementById('saveAndPracticeBtn').addEventListener('click', () => commitStagedDecks(true));
+        }
+
+        if (hasStaged && state.stagedQuestions.length > 0) {
           document.getElementById('stagedTitleInput').addEventListener('input', (e) => {
             state.stagedDeckTitle = e.target.value;
-          });
-          document.getElementById('clearStagedBtn').addEventListener('click', () => {
-            state.stagedQuestions = [];
-            state.parseWarnings = [];
-            state.stagedDeckTitle = '';
-            render();
+            if (state.stagedBatch[state.activeBatchIdx]) {
+              state.stagedBatch[state.activeBatchIdx].title = e.target.value;
+            }
           });
           document.getElementById('addManualQBtn').addEventListener('click', () => openEditStagedQuestionModal(-1));
 
@@ -1757,69 +2091,60 @@ D. Thận
           root.querySelectorAll('[data-edit-staged]').forEach(btn => {
             btn.addEventListener('click', () => openEditStagedQuestionModal(Number(btn.dataset.editStaged)));
           });
-
-          const commitStagedDeck = (launchImmediately) => {
-            const title = (state.stagedDeckTitle || '').trim() || 'Bộ đề Word mới';
-            const cleaned = state.stagedQuestions.map(q => ({
-              ...q,
-              correctIndex: (q.correctIndex >= 0 && q.correctIndex < q.options.length) ? q.correctIndex : 0
-            }));
-            const newDeck = {
-              id: uid('deck'),
-              title,
-              source: state.stagedSource || 'File Word',
-              createdAt: Date.now(),
-              masteredIds: [],
-              questions: cleaned
-            };
-            state.decks.unshift(newDeck);
-            saveState();
-            state.stagedQuestions = [];
-            state.parseWarnings = [];
-            state.stagedDeckTitle = '';
-            state.pasteText = '';
-            showToast(`Đã lưu bộ đề "${title}" (${cleaned.length} câu)!`, 'success');
-            setView('library');
-            if (launchImmediately) {
-              openLaunchModal(newDeck.id);
-            }
-          };
-
-          document.getElementById('saveOnlyBtn').addEventListener('click', () => commitStagedDeck(false));
-          document.getElementById('saveAndPracticeBtn').addEventListener('click', () => commitStagedDeck(true));
         }
       }
 
-      async function handleUploadedFile(file) {
-        const ext = (file.name.split('.').pop() || '').toLowerCase();
-        const baseName = file.name.replace(/\.[^.]+$/, '');
-        try {
-          let paragraphs = [];
-          if (ext === 'docx') {
-            paragraphs = await extractDocxParagraphs(file);
-          } else if (ext === 'txt') {
-            const text = await file.text();
-            paragraphs = text.split(/\r?\n/).map(line => ({ text: line.trim(), segments: [] })).filter(p => p.text);
-          } else {
-            showToast('Chỉ hỗ trợ file Word (.docx) hoặc file văn bản (.txt).', 'error');
-            return;
-          }
+      async function handleUploadedFiles(files) {
+        let successFiles = 0;
+        let totalQuestionsAdded = 0;
+        let failedNames = [];
 
-          const result = parseQuestionsFromParagraphs(paragraphs);
-          state.stagedQuestions = result.questions;
-          state.parseWarnings = result.warnings;
-          state.stagedDeckTitle = baseName;
-          state.stagedSource = ext === 'docx' ? 'File Word' : 'File TXT';
+        for (const file of files) {
+          const ext = (file.name.split('.').pop() || '').toLowerCase();
+          const baseName = file.name.replace(/\.[^.]+$/, '');
+          try {
+            let paragraphs = [];
+            if (ext === 'docx') {
+              paragraphs = await extractDocxParagraphs(file);
+            } else if (ext === 'txt') {
+              const text = await file.text();
+              paragraphs = text.split(/\r?\n/).map(line => ({ text: line.trim(), segments: [] })).filter(p => p.text);
+            } else {
+              failedNames.push(file.name);
+              continue;
+            }
 
-          if (result.questions.length > 0) {
-            showToast(`Đã đọc "${file.name}" — tìm thấy ${result.questions.length} câu hỏi!`, 'success');
-          } else {
-            showToast('Không tách được câu hỏi từ file này. Kiểm tra lại định dạng nhé!', 'warning');
+            const result = parseQuestionsFromParagraphs(paragraphs);
+            state.stagedBatch.push({
+              id: uid('batch'),
+              fileName: file.name,
+              title: baseName,
+              source: ext === 'docx' ? 'File Word' : 'File TXT',
+              questions: result.questions,
+              warnings: result.warnings
+            });
+            successFiles++;
+            totalQuestionsAdded += result.questions.length;
+          } catch (err) {
+            failedNames.push(file.name);
           }
-          render();
-        } catch (err) {
-          showToast(err.message || 'Không thể đọc file Word này.', 'error');
         }
+
+        if (state.stagedBatch.length > 0) {
+          state.activeBatchIdx = state.stagedBatch.length - 1;
+        }
+        if (successFiles > 0) {
+          showToast(
+            successFiles === 1
+              ? `Đã đọc xong 1 file — tìm thấy ${totalQuestionsAdded} câu hỏi!`
+              : `Đã đọc xong ${successFiles} file Word — tổng cộng ${totalQuestionsAdded} câu hỏi!`,
+            'success'
+          );
+        }
+        if (failedNames.length > 0) {
+          showToast(`Không thể đọc ${failedNames.length} file (chỉ hỗ trợ .docx / .txt).`, 'warning');
+        }
+        render();
       }
 
       function openEditStagedQuestionModal(idx) {
